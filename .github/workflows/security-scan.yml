@@ -23,8 +23,8 @@
 #
 # Supply chain: every action is pinned by commit SHA. Trivy and TruffleHog
 # come from release tarballs whose SHA-256 is pinned below. A pin bump is a
-# reviewed PR made with pipelines/scripts/bump-tool-pins.sh, which checks the
-# Sigstore attestation or signature before it prints new values.
+# reviewed PR that updates those SHA-256 values (and the matching tool pins in
+# security-self-lint.yml) after verifying the release tarball out of band.
 name: security-scan
 
 on:

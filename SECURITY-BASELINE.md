@@ -1,6 +1,6 @@
 # Security Baseline scan (W-0001)
 
-`.github/workflows/security-scan.yml` is the reusable security workflow for every repository owned by **Limitless-Enterprise**. It runs Trivy (dependencies, IaC/config, container images, CycloneDX SBOM) and TruffleHog (verified secrets, redacted on the runner), and posts one sticky comment on same-repository pull requests.
+`.github/workflows/security-scan.yml` is the reusable security workflow for every repository owned by **Limitless-Enterprise**. It runs Trivy (dependencies, IaC/config, container images, CycloneDX SBOM) and TruffleHog (`--results=verified,unknown`, redacted on the runner), and posts one sticky comment on same-repository pull requests.
 
 Repositories call it from `.github/workflows/security.yml`, pinned by commit SHA:
 
