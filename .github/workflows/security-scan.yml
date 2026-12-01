@@ -112,6 +112,7 @@ jobs:
           restore-keys: trivy-db-
 
       - name: Scan filesystem
+        id: fs-scan
         env:
           TRIVY_CACHE_DIR: ${{ runner.temp }}/trivy-cache
           TRIVY_DISABLE_TELEMETRY: "true"
@@ -132,6 +133,7 @@ jobs:
           trivy convert --format cyclonedx --output "$out/sbom.cdx.json" "$out/trivy-fs.json"
 
       - name: Build and scan container images
+        id: image-scan
         if: inputs.image-scan != 'off'
         env:
           TRIVY_CACHE_DIR: ${{ runner.temp }}/trivy-cache
@@ -169,6 +171,8 @@ jobs:
         if: always()
         env:
           IN_ENFORCE: ${{ inputs.enforce-vulns }}
+          FS_SCAN_OUTCOME: ${{ steps.fs-scan.outcome }}
+          IMAGE_SCAN_OUTCOME: ${{ steps.image-scan.outcome }}
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
@@ -182,10 +186,40 @@ jobs:
           out = os.path.join(os.environ["RUNNER_TEMP"], "out")
           os.makedirs(out, exist_ok=True)
           enforce = os.environ["IN_ENFORCE"] == "true"
+          fs_json = os.path.join(out, "trivy-fs.json")
+          fs_failed = os.environ.get("FS_SCAN_OUTCOME") == "failure"
+          image_failed = os.environ.get("IMAGE_SCAN_OUTCOME") == "failure"
+          scan_failed = fs_failed or image_failed or not os.path.isfile(fs_json)
 
           def cell(s, n=80):
               s = str(s or "").replace("|", "\\|").replace("<", "&lt;").replace(">", "&gt;").replace("\n", " ")
               return s[:n]
+
+          if scan_failed:
+              summary = {
+                  "schema": "w0001.trivy-summary.v1",
+                  "pipeline_version": os.environ.get("PIPELINE_VERSION"),
+                  "trivy_version": os.environ.get("TRIVY_VERSION"),
+                  "repository": os.environ["REPO"],
+                  "sha": os.environ.get("GITHUB_SHA"),
+                  "ref": os.environ["REF"],
+                  "event": os.environ["EVENT"],
+                  "run_id": int(os.environ["RUN_ID"]),
+                  "run_attempt": int(os.environ["RUN_ATTEMPT"]),
+                  "scanned_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                  "state": "scan_failed",
+                  "enforced": enforce,
+              }
+              with open(os.path.join(out, "summary.json"), "w") as f:
+                  json.dump(summary, f, indent=1)
+              text = "### Trivy: scan failed\n\nThe Trivy scan did not complete. See the job log.\n"
+              with open(os.path.join(out, "summary.md"), "w") as f:
+                  f.write(text)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+                  f.write(text)
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write("blocking=0\n")
+              raise SystemExit(0)
 
           reports = []
           for path in sorted(glob.glob(os.path.join(out, "trivy-*.json"))):
@@ -374,6 +408,43 @@ jobs:
           shred -u "$raw" 2>/dev/null || rm -f "$raw"
           exit "$prc"
 
+      - name: Summarise scan failure
+        if: always() && steps.scan.outcome != 'success'
+        env:
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import json, os, datetime
+
+          out = os.path.join(os.environ["RUNNER_TEMP"], "out")
+          os.makedirs(out, exist_ok=True)
+          summary = {
+              "schema": "w0001.trufflehog-summary.v1",
+              "pipeline_version": os.environ.get("PIPELINE_VERSION"),
+              "trufflehog_version": os.environ.get("TRUFFLEHOG_VERSION"),
+              "repository": os.environ["REPO"],
+              "sha": os.environ.get("GITHUB_SHA"),
+              "ref": os.environ["REF"],
+              "event": os.environ["EVENT"],
+              "run_id": int(os.environ["RUN_ID"]),
+              "run_attempt": int(os.environ["RUN_ATTEMPT"]),
+              "scanned_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+              "state": "scan_failed",
+          }
+          with open(os.path.join(out, "trufflehog-summary.json"), "w") as f:
+              json.dump(summary, f, indent=1)
+          text = "### TruffleHog: scan failed\n\nThe TruffleHog scan did not complete. See the job log.\n"
+          with open(os.path.join(out, "summary.md"), "w") as f:
+              f.write(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(text)
+          PY
+
       - name: Upload redacted TruffleHog artifact
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -401,14 +472,17 @@ jobs:
       always() &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      (needs.trivy.result == 'success' || needs.trivy.result == 'skipped') &&
-      (needs.trufflehog.result == 'success' || needs.trufflehog.result == 'skipped')
+      needs.trivy.result != 'cancelled' &&
+      needs.trufflehog.result != 'cancelled' &&
+      (needs.trivy.result == 'success' || needs.trivy.result == 'failure' || needs.trivy.result == 'skipped') &&
+      (needs.trufflehog.result == 'success' || needs.trufflehog.result == 'failure' || needs.trufflehog.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       pull-requests: write # upsert the sticky comment; no checkout in this job
     steps:
       - name: Download summaries
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: security-baseline-*
@@ -420,16 +494,26 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TRIVY_NEED: ${{ needs.trivy.result }}
+          TRUFFLEHOG_NEED: ${{ needs.trufflehog.result }}
         run: |
           set -euo pipefail
           marker='<!-- security-baseline:w0001 -->'
           body="$RUNNER_TEMP/body.md"
+          trivy_md="$RUNNER_TEMP/in/security-baseline-trivy/summary.md"
+          th_md="$RUNNER_TEMP/in/security-baseline-trufflehog/summary.md"
           {
             echo "$marker"
             echo "## Security Baseline"
-            for f in "$RUNNER_TEMP/in/security-baseline-trivy/summary.md" "$RUNNER_TEMP/in/security-baseline-trufflehog/summary.md"; do
-              if [ -f "$f" ]; then echo; cat "$f"; fi
-            done
+            if [ -f "$trivy_md" ]; then echo; cat "$trivy_md"
+            elif [ "$TRIVY_NEED" = "skipped" ]; then echo; echo "### Trivy: skipped"
+            elif [ "$TRIVY_NEED" = "failure" ]; then
+              echo; echo "### Trivy: scan failed"; echo; echo "See the [trivy job log]($RUN_URL)."
+            fi
+            if [ -f "$th_md" ]; then echo; cat "$th_md"
+            elif [ "$TRUFFLEHOG_NEED" = "failure" ]; then
+              echo; echo "### TruffleHog: scan failed"; echo; echo "See the [trufflehog job log]($RUN_URL)."
+            fi
             echo
             echo "[Run details and artifacts]($RUN_URL)"
           } > "$body"
