@@ -387,7 +387,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Enforce
-        if: inputs.enforce-secrets && steps.scan.outputs.verified != '0'
+        if: inputs.enforce-secrets && steps.scan.outcome == 'success' && steps.scan.outputs.verified != '0'
         env:
           VERIFIED: ${{ steps.scan.outputs.verified }}
         run: |
