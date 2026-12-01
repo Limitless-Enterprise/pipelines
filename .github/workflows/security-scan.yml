@@ -400,7 +400,9 @@ jobs:
     if: >-
       always() &&
       github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (needs.trivy.result == 'success' || needs.trivy.result == 'skipped') &&
+      (needs.trufflehog.result == 'success' || needs.trufflehog.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
