@@ -281,7 +281,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Enforce
-        if: inputs.enforce-vulns && steps.gate.outputs.blocking != '0'
+        if: inputs.enforce-vulns && steps.gate.outcome == 'success' && steps.gate.outputs.blocking != '0'
         env:
           BLOCKING: ${{ steps.gate.outputs.blocking }}
         run: |
